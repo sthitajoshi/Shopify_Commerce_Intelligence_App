@@ -1,0 +1,23 @@
+# Local PostgreSQL for development and integration tests.
+# Production uses a managed Postgres (Neon). Host port 5433 avoids clashing with a locally installed Postgres.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sci-postgres
+    environment:
+      POSTGRES_USER: sci
+      POSTGRES_PASSWORD: sci_local_only
+      POSTGRES_DB: sci_dev
+    ports:
+      - "5433:5432"
+    volumes:
+      - sci-pgdata:/var/lib/postgresql/data
+      - ./scripts/db/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sci -d sci_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  sci-pgdata:

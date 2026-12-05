@@ -1,0 +1,257 @@
+// Canonical (channel-agnostic) data model for Commerce Intelligence.
+// Nothing in this file is Shopify-specific except the values stored in external*Id columns.
+// See docs/DATA_MODEL.md for the rationale behind each table, key and index.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum StoreStatus {
+  ACTIVE
+  REAUTH_REQUIRED
+  UNINSTALLED
+}
+
+enum SyncEntity {
+  PRODUCTS
+  ORDERS // orders + order items + refunds + refund items: arrive in one payload, committed together
+}
+
+/// WHAT was synchronized.
+enum SyncType {
+  INITIAL // first sync: full catalog + orders processed in the last 30 store-local days
+  INCREMENTAL // records updated since the last successful cursor (minus overlap)
+  FULL // operator-requested re-sync of the initial window, ignoring the cursor
+}
+
+/// WHO/WHAT started the sync.
+enum SyncTrigger {
+  CONNECT
+  MANUAL
+  SCHEDULED
+  WEBHOOK
+}
+
+enum SyncStatus {
+  RUNNING
+  PARTIAL // time budget exhausted, checkpoint saved, will resume
+  SUCCESS
+  FAILED
+}
+
+model Store {
+  id                    String      @id @default(uuid()) @db.Uuid
+  channel               String      @default("shopify")
+  shopDomain            String      @unique
+  shopName              String?
+  // AES-256-GCM ciphertext ("v1:<iv>:<tag>:<data>", base64). Never returned by any API.
+  encryptedAccessToken  String
+  accessTokenExpiresAt  DateTime?   @db.Timestamptz(3)
+  encryptedRefreshToken String?
+  refreshTokenExpiresAt DateTime?   @db.Timestamptz(3)
+  scopes                String
+  currency              String      @db.Char(3)
+  timezone              String // IANA, e.g. "America/New_York" - reporting day boundaries
+  status                StoreStatus @default(ACTIVE)
+  installedAt           DateTime    @default(now()) @db.Timestamptz(3)
+  createdAt             DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime    @updatedAt @db.Timestamptz(3)
+
+  products    Product[]
+  orders      Order[]
+  orderItems  OrderItem[]
+  refunds     Refund[]
+  refundItems RefundItem[]
+  syncLogs    SyncLog[]
+  syncStates  SyncState[]
+}
+
+/// One row per sellable variant (the SKU grain). Product-level attributes are denormalized
+/// onto each variant row: the catalog is small and analytics always group by variant/sku/product.
+model Product {
+  id                String    @id @default(uuid()) @db.Uuid
+  storeId           String    @db.Uuid
+  channel           String    @default("shopify")
+  externalProductId String
+  externalVariantId String
+  sku               String? // trimmed; empty string normalized to NULL
+  productName       String
+  variantTitle      String?
+  category          String    @default("Uncategorized")
+  vendor            String?
+  price             Decimal   @db.Decimal(18, 4)
+  productStatus     String
+  sourceUpdatedAt   DateTime  @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+
+  store      Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@unique([storeId, externalVariantId])
+  @@index([storeId, externalProductId])
+  @@index([storeId, sku])
+}
+
+model Order {
+  id               String    @id @default(uuid()) @db.Uuid
+  storeId          String    @db.Uuid
+  channel          String    @default("shopify")
+  externalOrderId  String
+  orderNumber      String
+  orderDate        DateTime  @db.Timestamptz(3) // Shopify processedAt
+  currency         String    @db.Char(3)
+  financialStatus  String?
+  cancelledAt      DateTime? @db.Timestamptz(3)
+  isTest           Boolean   @default(false)
+  subtotal         Decimal   @db.Decimal(18, 4)
+  totalDiscount    Decimal   @db.Decimal(18, 4)
+  totalTax         Decimal   @db.Decimal(18, 4)
+  shipping         Decimal   @db.Decimal(18, 4)
+  sourceUpdatedAt  DateTime  @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
+
+  store       Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  items       OrderItem[]
+  refunds     Refund[]
+  refundItems RefundItem[]
+
+  @@unique([storeId, externalOrderId])
+  @@index([storeId, orderDate])
+}
+
+model OrderItem {
+  id                 String   @id @default(uuid()) @db.Uuid
+  storeId            String   @db.Uuid
+  orderId            String   @db.Uuid
+  productId          String?  @db.Uuid // NULL when the variant no longer exists / custom item
+  externalLineItemId String
+  externalProductId  String?
+  externalVariantId  String?
+  sku                String?
+  productName        String // snapshot at time of sale
+  quantity           Int // originally ordered quantity (gross basis, as Shopify reports)
+  currentQuantity    Int // after order edits/removals
+  unitPrice          Decimal  @db.Decimal(18, 4) // original unit price, before discounts
+  grossSales         Decimal  @db.Decimal(18, 4) // unitPrice * quantity
+  discount           Decimal  @db.Decimal(18, 4) // sum of discount allocations (line + allocated cart-level)
+  tax                Decimal  @db.Decimal(18, 4)
+  currency           String   @db.Char(3)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+
+  store       Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  refundItems RefundItem[]
+
+  @@unique([storeId, externalLineItemId])
+  @@index([storeId, orderId])
+  @@index([storeId, productId])
+  @@index([storeId, sku])
+}
+
+/// Refund header. Exists even when a refund has no line items (shipping-only / adjustment-only).
+model Refund {
+  id                String   @id @default(uuid()) @db.Uuid
+  storeId           String   @db.Uuid
+  orderId           String   @db.Uuid
+  externalRefundId  String
+  refundDate        DateTime @db.Timestamptz(3)
+  totalRefunded     Decimal  @db.Decimal(18, 4) // money actually returned to the customer (all components)
+  shippingRefunded  Decimal  @db.Decimal(18, 4)
+  adjustmentsAmount Decimal  @db.Decimal(18, 4) // order adjustments attached to this refund (signed as reported)
+  currency          String   @db.Char(3)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  store Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  items RefundItem[]
+
+  @@unique([storeId, externalRefundId])
+  @@index([storeId, refundDate])
+  @@index([storeId, orderId])
+}
+
+model RefundItem {
+  id                   String   @id @default(uuid()) @db.Uuid
+  storeId              String   @db.Uuid
+  refundId             String   @db.Uuid
+  orderId              String   @db.Uuid
+  orderItemId          String   @db.Uuid
+  externalRefundLineId String
+  refundDate           DateTime @db.Timestamptz(3) // denormalized from header for date-range scans
+  sku                  String?
+  refundQuantity       Int
+  refundAmount         Decimal  @db.Decimal(18, 4) // merchandise value refunded, excl. tax ("Returns")
+  refundTax            Decimal  @db.Decimal(18, 4)
+  restockType          String?
+  currency             String   @db.Char(3)
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  refund    Refund    @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, externalRefundLineId])
+  @@index([storeId, refundDate])
+  @@index([storeId, orderItemId])
+}
+
+model SyncLog {
+  id               String     @id @default(uuid()) @db.Uuid
+  storeId          String     @db.Uuid
+  entity           SyncEntity
+  syncType         SyncType
+  trigger          SyncTrigger
+  status           SyncStatus
+  startedAt        DateTime   @default(now()) @db.Timestamptz(3)
+  finishedAt       DateTime?  @db.Timestamptz(3)
+  durationMs       Int?
+  windowStart      DateTime?  @db.Timestamptz(3)
+  windowEnd        DateTime?  @db.Timestamptz(3)
+  recordsProcessed Int        @default(0)
+  recordsInserted  Int        @default(0)
+  recordsUpdated   Int        @default(0)
+  recordsUnchanged Int        @default(0)
+  pagesProcessed   Int        @default(0)
+  // Child-record counters, e.g. { orderItems: {inserted, updated}, refunds: {...}, refundItems: {...} }
+  stats            Json?
+  errorDetails     Json? // { code, message, retryable } - never tokens or PII
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, startedAt(sort: Desc)])
+  @@index([storeId, entity, status])
+}
+
+model SyncState {
+  id                   String     @id @default(uuid()) @db.Uuid
+  storeId              String     @db.Uuid
+  entity               SyncEntity
+  // High-water mark: every source record with updatedAt <= this value is committed.
+  lastSuccessfulCursor DateTime?  @db.Timestamptz(3)
+  lastSuccessfulSyncAt DateTime?  @db.Timestamptz(3)
+  // Checkpoint of an in-flight run (resume after timeout/crash). Cleared on success.
+  activeSyncLogId      String?    @db.Uuid
+  windowStart          DateTime?  @db.Timestamptz(3)
+  windowEnd            DateTime?  @db.Timestamptz(3)
+  pageCursor           String?
+  // Database-backed lease lock.
+  lockOwner            String?
+  lockUntil            DateTime?  @db.Timestamptz(3)
+  updatedAt            DateTime   @updatedAt @db.Timestamptz(3)
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, entity])
+}
