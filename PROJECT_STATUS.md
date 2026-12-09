@@ -65,34 +65,31 @@ _Last updated: 2026-12-05 · end of Day 5 (code complete; live verification and 
 - [x] 129 tests passing (14 files). `tsc`, `eslint`, `prettier` and `next build` clean
 - [x] Production build checked in the browser with CSP active: charts render, no CSP violations, sign-out works under the origin check
 
-## In progress
+## Live (2026-12-09)
 
-- [ ] Live run against the real dev store: **blocked on Shopify credentials** (see Blockers)
+- [x] Dev store `sci-demo.myshopify.com` created (development store, INR, Asia/Kolkata). The seed script ran through the real Admin API with a client-credentials token: 6 products, 40 orders, 14 discounted, 8 refunds, 1 test order
+- [x] Deployed: https://shopify-commerce-intelligence-app.vercel.app (Vercel + Neon). Migrations applied to Neon
+- [x] Shopify analytics app points at the production URL. OAuth connect of `sci-demo` works, and both initial syncs succeeded (40 orders, 9 variants)
+- [x] Live reconciliation: all 10 dashboard values equal an independent Admin API recomputation (`docs/RECONCILIATION.md`)
 
-## Pending (next, in order). Each needs your accounts
+## Pending
 
-1. Create the Shopify dev store and apps, seed, connect, and run the first live sync (README, "Shopify app setup")
-2. Fill in the manual comparison table in `docs/RECONCILIATION.md` against Shopify's "Sales over time" report
-3. Deploy (`docs/DEPLOYMENT.md`) and run its verification checklist on the deployed app
-4. Demo rehearsal (`docs/DEMO.md`)
-
-## Blockers (actions only the project owner can do)
-
-1. Shopify dev store + **analytics app** (read_products, read_orders) → `SHOPIFY_API_KEY/SECRET`
-2. **Seeder app** (write_products, write_orders) installed on the same dev store → `SEED_*` vars
-3. (Day 4) Neon database, GitHub repository, Vercel project
+1. Demo rehearsal (`docs/DEMO.md`): a new order and a refund picked up by incremental sync, and a repeat sync proving no duplicates
+2. GitHub Actions 15-minute schedule: add the `CRON_SECRET` secret and `APP_URL` variable to the repository (`docs/DEPLOYMENT.md` §5). The daily Vercel Cron backstop is already active
+3. Optional cross-check against Shopify's "Sales over time" report
 
 ## Known issues and risks to verify live
 
 - The seed script uses input shapes that were partly unverifiable from the docs: `discountCode.itemPercentageDiscountCode {code, percentage}`, `shippingLines {title, priceSet}`, `inventoryItem.sku`. It prints Shopify `userErrors` verbatim, so any mismatch is a one-line fix.
-- Whether `orderCreate` accepts a client-credentials token is unconfirmed in the docs. Fallback: set `SEED_ACCESS_TOKEN` to an offline token of the seeder app.
+- Confirmed live: `orderCreate` accepts the client-credentials token. The seeder app must be installed on the store first (otherwise `app_not_installed`).
+- The seed run reported `shippingRefunds: 0`: its shipping-only refund was not created, so "Shipping refunded" is ₹0.00 in the live data.
 - Product deletions are not detected by `updated_at` queries; deleted products keep their historical rows. Stretch: `products/delete` webhook.
 - Line items removed by order edits are not deleted. Shopify sets `currentQuantity` to 0 instead, which we store.
 - The initial sync covers 30 days, so the default 30-day dashboard has no previous-period comparison until 60 days of history exist. This is shown explicitly (`OUTSIDE_SYNCED_HISTORY`) rather than as fake growth. Option: an initial window of 60 days.
 - `ordersCount` (reconciliation) is documented on shopify.dev but not yet exercised live.
 - The catalog `total` is 0 when `page` is past the last page (window count over an empty page).
 - `npm audit` reports 3 high-severity advisories in `effect`, a dependency of the **Prisma CLI config loader** (dev and build time only, ReDoS in schema template literals; not reachable from user input). The only "fix" offered downgrades Prisma to 6.x. Tracking an upstream Prisma release.
-- The UI has not yet been checked against a real Shopify store.
+- The UI has been checked against the live dev store (dashboard, products, sync state).
 - No rate limiting; sessions are stateless JWTs that can't be revoked server-side before expiry; no `app/uninstalled` or GDPR webhooks (not required for custom distribution with no customer data). See `docs/SECURITY.md`
 
 ## Architectural decisions log

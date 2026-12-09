@@ -4,9 +4,22 @@ Connects to a Shopify store, synchronizes products, orders, line items and refun
 standardized PostgreSQL model, and turns them into reconciled business metrics (gross/net sales,
 orders, units, AOV, refund rate) with product, SKU and category analytics.
 
-> Status: **Day 5 of 5, code complete**. OAuth, a resumable sync engine, scheduled sync, metrics, reconciliation, the
-> full UI, a security review and hardened tests are done. What remains needs your accounts: a live run against the dev
-> store and the deployment (`docs/DEPLOYMENT.md`). Progress: [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+**Live app:** https://shopify-commerce-intelligence-app.vercel.app (Vercel + Neon PostgreSQL)
+
+> Status: **complete and deployed.** Connect any Shopify store that has the app installed by entering its
+> `*.myshopify.com` domain. The demo uses the development store `sci-demo.myshopify.com`.
+> Progress and decisions: [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+
+## Live results (dev store `sci-demo`, last 30 days)
+
+The dashboard was checked against an independent recomputation straight from the Shopify Admin API. **Every metric matches
+exactly**. Full method, row counts and notes: [`docs/RECONCILIATION.md`](docs/RECONCILIATION.md).
+
+| Net sales | Gross sales | Discounts | Returns | Orders | Units sold | AOV     | Refund rate |
+| --------- | ----------- | --------- | ------- | ------ | ---------- | ------- | ----------- |
+| ₹4,379.60 | ₹4,824.00   | ₹163.00   | ₹281.40 | 39     | 148        | ₹119.51 | 5.83%       |
+
+40 orders in Shopify → 40 rows in the database (1 test order excluded from the metrics), 8 refunds → 8 refund rows, no duplicates.
 
 ## Documentation
 
