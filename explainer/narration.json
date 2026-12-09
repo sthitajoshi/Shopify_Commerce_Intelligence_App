@@ -1,0 +1,176 @@
+{
+  "voice": "Microsoft Zira Desktop",
+  "rate": 2,
+  "scenes": [
+    {
+      "id": "intro",
+      "title": "Project introduction"
+    },
+    {
+      "id": "architecture",
+      "title": "High-level architecture"
+    },
+    {
+      "id": "stack",
+      "title": "Technology stack"
+    },
+    {
+      "id": "flow",
+      "title": "Inside a request: Sync now"
+    },
+    {
+      "id": "deploy",
+      "title": "Infrastructure and deployment"
+    },
+    {
+      "id": "recap",
+      "title": "The whole system"
+    }
+  ],
+  "beats": [
+    {
+      "id": "b01",
+      "scene": "intro",
+      "text": "Commerce Intelligence for Shopify connects to a store and turns raw orders into sales numbers a merchant can trust.",
+      "say": "Commerce Intelligence for Shopify connects to a store and turns raw orders into sales numbers a merchant can trust."
+    },
+    {
+      "id": "b02",
+      "scene": "intro",
+      "text": "It syncs products, orders and refunds, reports net sales by product, SKU and category, and proves the numbers match Shopify.",
+      "say": "It syncs products, orders and refunds, reports net sales by product, S K U and category, and proves the numbers match Shopify."
+    },
+    {
+      "id": "b03",
+      "scene": "architecture",
+      "text": "The system is one Next.js app with one PostgreSQL database. No queues, no separate workers.",
+      "say": "The system is one Next J S app with one Postgres database. No queues and no separate workers."
+    },
+    {
+      "id": "b04",
+      "scene": "architecture",
+      "text": "The browser talks to server-rendered pages and JSON route handlers. Both delegate to the services layer, which owns every use case.",
+      "say": "The browser talks to server rendered pages and JSON route handlers. Both delegate to the services layer, which owns every use case."
+    },
+    {
+      "id": "b05",
+      "scene": "architecture",
+      "text": "The sync engine pulls from Shopify's GraphQL API, the transform layer maps it into the app's own model, and the metrics layer computes analytics in SQL.",
+      "say": "The sync engine pulls from Shopify's Graph Q L A P I, the transform layer maps it into the app's own model, and the metrics layer computes analytics in S Q L."
+    },
+    {
+      "id": "b06",
+      "scene": "architecture",
+      "text": "Shared modules handle security, validation, config and logging. A scheduler calls a protected cron endpoint to keep data fresh.",
+      "say": "Shared modules handle security, validation, config and logging. A scheduler calls a protected cron endpoint to keep data fresh."
+    },
+    {
+      "id": "b07",
+      "scene": "stack",
+      "text": "Next.js 16 and React 19 render pages on the server and host the API. Strict TypeScript catches mistakes early.",
+      "say": "Next J S sixteen and React nineteen render pages on the server and host the A P I. Strict TypeScript catches mistakes early."
+    },
+    {
+      "id": "b08",
+      "scene": "stack",
+      "text": "PostgreSQL holds the canonical tables. Prisma owns schema and migrations; analytics use parameterized SQL.",
+      "say": "Postgres holds the canonical tables. Prisma owns the schema and migrations, and analytics use parameterized S Q L."
+    },
+    {
+      "id": "b09",
+      "scene": "stack",
+      "text": "Zod validates every request and every Shopify response. Money is exact decimals with decimal.js, never floating point.",
+      "say": "Zod validates every request and every Shopify response. Money is exact decimals with decimal J S, never floating point."
+    },
+    {
+      "id": "b10",
+      "scene": "stack",
+      "text": "Tailwind, shadcn/ui, Recharts and TanStack Table build the UI. jose signs sessions; pino logs JSON with secrets redacted.",
+      "say": "Tailwind, shad C N, Recharts and Tan Stack Table build the U I. The jose library signs sessions, and Pino logs JSON with secrets redacted."
+    },
+    {
+      "id": "b11",
+      "scene": "flow",
+      "text": "Let's follow a real action. The merchant clicks Sync now: POST /api/sync.",
+      "say": "Let's follow a real action. The merchant clicks Sync now, which posts to slash A P I slash sync."
+    },
+    {
+      "id": "b12",
+      "scene": "flow",
+      "text": "The route checks the origin, takes the store ID from the signed session cookie, never the request, and validates the body with Zod.",
+      "say": "The route checks the origin, takes the store I D from the signed session cookie, never from the request, and validates the body with Zod."
+    },
+    {
+      "id": "b13",
+      "scene": "flow",
+      "text": "A running sync means 409. Otherwise it replies 202 at once, and the sync continues after the response via after().",
+      "say": "If a sync is already running, it returns four oh nine. Otherwise it replies two oh two at once, and the sync continues after the response."
+    },
+    {
+      "id": "b14",
+      "scene": "flow",
+      "text": "The orchestrator takes a lease lock in SyncState, so two runs never touch the same store at once.",
+      "say": "The orchestrator takes a lease lock in the sync state table, so two runs never touch the same store at once."
+    },
+    {
+      "id": "b15",
+      "scene": "flow",
+      "text": "It decrypts the access token, refreshes it if expired, and fetches a page of orders from GraphQL, pausing when Shopify's cost budget runs low.",
+      "say": "It decrypts the access token, refreshes it if expired, and fetches a page of orders from Graph Q L, pausing when Shopify's cost budget runs low."
+    },
+    {
+      "id": "b16",
+      "scene": "flow",
+      "text": "Responses are validated and mapped to Order, OrderItem, Refund and RefundItem rows. Each page commits in one transaction with a checkpoint, using upserts, so nothing duplicates.",
+      "say": "Responses are validated and mapped to order, order item, refund and refund item rows. Each page commits in one transaction with a checkpoint, using upserts, so nothing duplicates."
+    },
+    {
+      "id": "b17",
+      "scene": "flow",
+      "text": "The cursor advances only after the whole window commits, and SyncLog records exact counts. On failure the cursor stays, and the next run resumes.",
+      "say": "The cursor advances only after the whole window commits, and the sync log records exact counts. On failure the cursor stays put, and the next run resumes."
+    },
+    {
+      "id": "b18",
+      "scene": "flow",
+      "text": "The browser polls /api/sync/status. When the run ends, the page refreshes: the dashboard calls the analytics service, which runs SQL in the store's time zone.",
+      "say": "Meanwhile the browser polls the sync status endpoint. When the run ends, the page refreshes. The dashboard calls the analytics service, which runs S Q L in the store's time zone, and the merchant sees new numbers."
+    },
+    {
+      "id": "b19",
+      "scene": "deploy",
+      "text": "Locally, Docker Compose runs PostgreSQL 16 with dev and test databases, and Vitest runs unit and integration tests against it.",
+      "say": "Locally, Docker Compose runs Postgres sixteen with dev and test databases, and V test runs unit and integration tests against it."
+    },
+    {
+      "id": "b20",
+      "scene": "deploy",
+      "text": "Production is configured for Vercel: GitHub to a build that runs prisma migrate deploy before next build, so a bad migration stops the release.",
+      "say": "Production is configured for Vercel. Code goes from GitHub to a build that runs Prisma migrate before Next build, so a bad migration stops the release."
+    },
+    {
+      "id": "b21",
+      "scene": "deploy",
+      "text": "Neon hosts PostgreSQL: pooled connection for the app, direct for migrations. Secrets live in environment variables, validated at startup.",
+      "say": "Neon hosts Postgres, with a pooled connection for the app and a direct one for migrations. Secrets live in environment variables, validated at startup."
+    },
+    {
+      "id": "b22",
+      "scene": "deploy",
+      "text": "GitHub Actions triggers sync every 15 minutes, Vercel Cron daily. Pages get a nonce-based security policy; logs are JSON.",
+      "say": "GitHub Actions triggers sync every fifteen minutes, with Vercel cron daily as a backstop. Pages get a nonce based security policy, and logs are JSON."
+    },
+    {
+      "id": "b23",
+      "scene": "recap",
+      "text": "Together: Shopify data flows through a validated, resumable sync into one clean model, and the metrics are cross-checked by reconciliation.",
+      "say": "Together, Shopify data flows through a validated, resumable sync into one clean model, and the metrics are cross checked by reconciliation."
+    },
+    {
+      "id": "b24",
+      "scene": "recap",
+      "text": "Rate limiting and webhooks are planned, not built. What is built: one app, one database, every step tested.",
+      "say": "Rate limiting and webhooks are planned, not built. What is built is one app, one database, and every step tested."
+    }
+  ]
+}

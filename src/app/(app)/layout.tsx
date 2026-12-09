@@ -34,7 +34,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
                 {store.currency} · {store.timezone}
               </p>
             </div>
-            <SyncIndicator timezone={store.timezone} />
+            <SyncIndicator timezone={store.timezone} renderedSyncedAt={store.lastSyncedAt?.toISOString() ?? null} />
             <LogoutButton />
           </div>
         </div>

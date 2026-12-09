@@ -1,0 +1,16 @@
+{
+  "name": "architecture-explainer",
+  "private": true,
+  "type": "module",
+  "description": "Renders the architecture explainer video. Not part of the app.",
+  "scripts": {
+    "voice": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tts.ps1",
+    "timeline": "node scripts/build-timeline.mjs",
+    "stills": "node scripts/render.mjs --stills",
+    "render": "node scripts/render.mjs",
+    "build": "npm run voice && npm run timeline && npm run render"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

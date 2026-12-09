@@ -21,7 +21,9 @@ export function buildContentSecurityPolicy(nonce: string, opts: { dev: boolean; 
   const directives = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${opts.dev ? " 'unsafe-eval'" : ""}`,
-    `style-src 'self' 'nonce-${nonce}'`,
+    // Dev only: the Next.js dev-tools overlay injects <style> tags without a nonce. A nonce in the
+    // list would make browsers ignore 'unsafe-inline', so dev uses 'unsafe-inline' alone.
+    opts.dev ? "style-src 'self' 'unsafe-inline'" : `style-src 'self' 'nonce-${nonce}'`,
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' blob: data:",
     "font-src 'self'",

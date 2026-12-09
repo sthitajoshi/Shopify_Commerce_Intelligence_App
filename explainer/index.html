@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Commerce Intelligence for Shopify: architecture explainer</title>
+    <style>
+      :root {
+        --bg: #070b16;
+        --ink: #e6ebf5;
+        --muted: #8b97ad;
+        --client: #60a5fa;
+        --edge: #818cf8;
+        --services: #c084fc;
+        --domain: #fbbf24;
+        --data: #34d399;
+        --external: #fb7185;
+        --cross: #94a3b8;
+        --infra: #fb923c;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: #000; overflow: hidden; }
+      #stage {
+        position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0;
+        background: radial-gradient(1200px 700px at 50% 35%, #0e1630 0%, var(--bg) 70%);
+        font-family: "Segoe UI Variable Display", "Segoe UI", Inter, system-ui, sans-serif; color: var(--ink);
+        overflow: hidden;
+      }
+      svg { position: absolute; inset: 0; }
+      svg text { font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0; }
+      #header { position: absolute; left: 60px; top: 34px; display: flex; gap: 16px; align-items: baseline; }
+      #header .num { font: 600 18px "Cascadia Code", Consolas, monospace; color: var(--muted); letter-spacing: 1px; }
+      #header .title { font-size: 30px; font-weight: 600; letter-spacing: 0.2px; }
+      #subs {
+        position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); max-width: 1720px;
+        text-align: center; font-size: 33px; line-height: 1.32; font-weight: 500; padding: 12px 26px;
+        background: rgba(3, 6, 14, 0.72); border-radius: 12px; color: #f4f6fb;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+      #subs:empty { display: none; }
+      #play {
+        position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+        background: rgba(0, 0, 0, 0.55); font-size: 40px; cursor: pointer; color: #fff;
+      }
+      body.interactive #play { display: flex; }
+      body.playing #play { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <svg id="svg" viewBox="0 0 1920 1080" width="1920" height="1080" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="header"><span class="num"></span><span class="title"></span></div>
+      <div id="subs"></div>
+      <div id="play">▶ Play explainer (with narration)</div>
+    </div>
+    <audio id="audio" src="out/narration.wav" preload="auto"></audio>
+    <script src="timeline.js"></script>
+    <script>
+      "use strict";
+      const T = window.TIMELINE;
+      const C = {
+        client: "#60a5fa", edge: "#818cf8", services: "#c084fc", domain: "#fbbf24",
+        data: "#34d399", external: "#fb7185", cross: "#94a3b8", infra: "#fb923c", white: "#ffffff",
+      };
+      const MONO = `"Cascadia Code", Consolas, monospace`;
+
+      // ---------- timing helpers ----------
+      const B = Object.fromEntries(T.beats.map((b) => [b.id, b]));
+      const S = Object.fromEntries(T.scenes.map((s) => [s.id, s]));
+      const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+      const ease = (x) => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+      const at = (id, off = 0) => B[id].start + off;
+      const end = (id) => B[id].end;
+      const prog = (t, start, dur = 0.7) => ease((t - start) / dur);
+      /** 0→1 while inside [a, b], with soft edges. */
+      const pulse = (t, a, b, fade = 0.5) => Math.min(prog(t, a, fade), 1 - prog(t, b, fade));
+      const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+      // ---------- geometry helpers ----------
+      const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const polyLen = (pts) => pts.slice(1).reduce((s, p, i) => s + segLen(pts[i], p), 0);
+      function pointAt(pts, u) {
+        let d = clamp(u) * polyLen(pts);
+        for (let i = 1; i < pts.length; i++) {
+          const l = segLen(pts[i - 1], pts[i]);
+          if (d <= l || i === pts.length - 1) {
+            const k = l === 0 ? 0 : Math.min(1, d / l);
+            return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k];
+          }
+          d -= l;
+        }
+        return pts[pts.length - 1];
+      }
+      const rev = (pts) => pts.slice().reverse();
+      const chain = (...ps) => ps.reduce((acc, p) => acc.concat(acc.length ? p.slice(1) : p), []);
+      const pathD = (pts) => "M" + pts.map((p) => p.join(",")).join(" L");
+
+      // ---------- drawing primitives (return SVG strings) ----------
+      function box(b) {
+        const { x, y, w, h, color, title, sub, line3, o = 1, hl = 0, icon, titleSize = 22, align = "left" } = b;
+        if (o <= 0.001) return "";
+        const fillA = 0.07 + 0.13 * hl;
+        const tx = align === "center" ? x + w / 2 : x + (icon ? 66 : 20);
+        const anchor = align === "center" ? "middle" : "start";
+        let ty = y + (sub || line3 ? 38 : h / 2 + 8);
+        if (align === "center" && icon) ty = y + h - (line3 ? 58 : sub ? 40 : 22);
+        let s = `<g opacity="${o.toFixed(3)}">`;
+        if (hl > 0.01) s += `<rect x="${x - 4}" y="${y - 4}" width="${w + 8}" height="${h + 8}" rx="18" fill="none" stroke="${color}" stroke-width="6" opacity="${(0.35 * hl).toFixed(3)}" filter="url(#glow)"/>`;
+        s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${color}" fill-opacity="${fillA.toFixed(3)}" stroke="${color}" stroke-opacity="${(0.45 + 0.55 * hl).toFixed(3)}" stroke-width="${(1.5 + 1.2 * hl).toFixed(2)}"/>`;
+        if (icon) s += icon(align === "center" ? x + w / 2 - 22 : x + 18, align === "center" ? y + 18 : y + 22, color);
+        s += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" font-size="${titleSize}" font-weight="600" fill="#f1f4fa">${esc(title)}</text>`;
+        if (sub) s += `<text x="${tx}" y="${ty + 26}" text-anchor="${anchor}" font-size="15" font-family='${MONO}' fill="${color}">${esc(sub)}</text>`;
+        if (line3) s += `<text x="${tx}" y="${ty + (sub ? 50 : 26)}" text-anchor="${anchor}" font-size="15" fill="#9aa6bd">${esc(line3)}</text>`;
+        return s + "</g>";
+      }
+
+      function edge(pts, color, draw = 1, o = 1, { width = 2.2, dashed = false, head = true, label, labelAt = 0.5, labelDy = -10 } = {}) {
+        if (draw <= 0.001 || o <= 0.001) return "";
+        const L = polyLen(pts);
+        let s = `<g opacity="${o.toFixed(3)}">`;
+        const dash = dashed ? `stroke-dasharray="7 7"` : `stroke-dasharray="${L} ${L}" stroke-dashoffset="${(L * (1 - draw)).toFixed(1)}"`;
+        s += `<path d="${pathD(pts)}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round" ${dash} opacity="${dashed ? draw : 1}"/>`;
+        if (head && draw > 0.98) {
+          const a = pts[pts.length - 2], b = pts[pts.length - 1];
+          const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+          const p = (r, da) => [b[0] - r * Math.cos(ang + da), b[1] - r * Math.sin(ang + da)];
+          s += `<path d="${pathD([p(12, 0.42), b, p(12, -0.42)])}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        }
+        if (label && draw > 0.9) {
+          const [lx, ly] = pointAt(pts, labelAt);
+          s += pill(lx, ly + labelDy, label, color, 14);
+        }
+        return s + "</g>";
+      }
+
+      function pill(cx, cy, text, color, size = 15, o = 1, solid = false) {
+        if (o <= 0.001) return "";
+        const w = text.length * size * 0.61 + 24, h = size + 14;
+        return `<g opacity="${o.toFixed(3)}"><rect x="${cx - w / 2}" y="${cy - h / 2}" width="${w}" height="${h}" rx="${h / 2}" fill="${solid ? color : "#0b1222"}" stroke="${color}" stroke-width="1.4"/><text x="${cx}" y="${cy + size * 0.36}" text-anchor="middle" font-size="${size}" font-family='${MONO}' fill="${solid ? "#0b1222" : "#eef2fa"}" font-weight="600">${esc(text)}</text></g>`;
+      }
+
+      /** A data packet travelling along pts between t0 and t0+dur. */
+      function packet(t, pts, t0, dur, color, label) {
+        const u = (t - t0) / dur;
+        if (u < -0.05 || u > 1.25) return "";
+        const o = Math.min(clamp((u + 0.05) / 0.12), clamp((1.25 - u) / 0.25));
+        const [x, y] = pointAt(pts, ease(u));
+        let s = `<g opacity="${o.toFixed(3)}"><circle cx="${x}" cy="${y}" r="16" fill="${color}" opacity="0.35" filter="url(#glow)"/><circle cx="${x}" cy="${y}" r="8" fill="#fff" stroke="${color}" stroke-width="3"/>`;
+        if (label) s += pill(x, y - 30, label, color, 14, clamp((1 - u) / 0.18));
+        return s + "</g>";
+      }
+
+      // ---------- icons ----------
+      const icons = {
+        browser: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><rect x="${x}" y="${y}" width="40" height="32" rx="5"/><line x1="${x}" y1="${y + 9}" x2="${x + 40}" y2="${y + 9}"/><circle cx="${x + 6}" cy="${y + 4.5}" r="1.4" fill="${c}"/><circle cx="${x + 11}" cy="${y + 4.5}" r="1.4" fill="${c}"/></g>`,
+        clock: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><circle cx="${x + 20}" cy="${y + 18}" r="17"/><path d="M${x + 20},${y + 8} L${x + 20},${y + 18} L${x + 28},${y + 23}"/></g>`,
+        db: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><ellipse cx="${x + 20}" cy="${y + 6}" rx="17" ry="6"/><path d="M${x + 3},${y + 6} V${y + 30} A17,6 0 0 0 ${x + 37},${y + 30} V${y + 6}"/><path d="M${x + 3},${y + 18} A17,6 0 0 0 ${x + 37},${y + 18}"/></g>`,
+        bag: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><path d="M${x + 4},${y + 12} H${x + 36} L${x + 33},${y + 36} H${x + 7} Z"/><path d="M${x + 13},${y + 12} V${y + 8} A7,7 0 0 1 ${x + 27},${y + 8} V${y + 12}"/></g>`,
+        code: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M${x + 13},${y + 8} L${x + 3},${y + 18} L${x + 13},${y + 28}"/><path d="M${x + 27},${y + 8} L${x + 37},${y + 18} L${x + 27},${y + 28}"/></g>`,
+        cloud: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><path d="M${x + 10},${y + 30} H${x + 32} A8,8 0 0 0 ${x + 31},${y + 14} A11,11 0 0 0 ${x + 10},${y + 16} A7,7 0 0 0 ${x + 10},${y + 30} Z"/></g>`,
+        git: (x, y, c) => `<g fill="none" stroke="${c}" stroke-width="2.2"><circle cx="${x + 10}" cy="${y + 6}" r="4.5"/><circle cx="${x + 10}" cy="${y + 32}" r="4.5"/><circle cx="${x + 30}" cy="${y + 14}" r="4.5"/><path d="M${x + 10},${y + 11} V${y + 27} M${x + 30},${y + 19} C${x + 30},${y + 26} ${x + 12},${y + 22} ${x + 10},${y + 27}"/></g>`,
+        check: (x, y, c) => `<path d="M${x},${y + 8} L${x + 6},${y + 14} L${x + 18},${y}" fill="none" stroke="${c}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`,
+      };
+
+      // ---------- shared architecture diagram (scenes 2, 4, 6) ----------
+      const A = {
+        browser: { x: 60, y: 200, w: 270, h: 150, color: C.client, title: "Browser", sub: "merchant · React 19", line3: "client components", icon: icons.browser },
+        scheduler: { x: 60, y: 610, w: 270, h: 150, color: C.infra, title: "Scheduler", sub: "GitHub Actions */15", line3: "Vercel Cron daily", icon: icons.clock },
+        pages: { x: 420, y: 180, w: 470, h: 120, color: C.edge, title: "Server-rendered pages", sub: "src/app/(app)", line3: "dashboard · products · reconciliation · sync" },
+        routes: { x: 930, y: 180, w: 470, h: 120, color: C.edge, title: "Route handlers · JSON API", sub: "src/app/api", line3: "auth · sync · dashboard · catalog · cron" },
+        services: { x: 420, y: 380, w: 980, h: 100, color: C.services, title: "Services · use cases", sub: "src/services", line3: "analytics · sync · store · reconciliation" },
+        sync: { x: 420, y: 530, w: 220, h: 120, color: C.domain, title: "Sync engine", sub: "src/lib/sync", line3: "orchestrator · lock" },
+        transform: { x: 673, y: 530, w: 220, h: 120, color: C.domain, title: "Transform", sub: "src/lib/transform", line3: "pure mappers" },
+        metrics: { x: 927, y: 530, w: 220, h: 120, color: C.domain, title: "Metrics", sub: "src/lib/metrics", line3: "SQL + reconciliation" },
+        client: { x: 1180, y: 530, w: 220, h: 120, color: C.domain, title: "Shopify client", sub: "src/lib/shopify", line3: "OAuth · GraphQL" },
+        cross: { x: 420, y: 720, w: 980, h: 100, color: C.cross, title: "Cross-cutting", sub: "src/lib/security · api · env · logger", line3: "" },
+        shopify: { x: 1490, y: 180, w: 370, h: 150, color: C.external, title: "Shopify Admin API", sub: "GraphQL 2026-10", line3: "OAuth · expiring tokens", icon: icons.bag },
+        db: { x: 1490, y: 470, w: 370, h: 360, color: C.data, title: "PostgreSQL", sub: "Neon prod · Docker local", line3: "", icon: icons.db },
+      };
+      const TABLES = ["Store", "Product", "Order", "OrderItem", "Refund", "RefundItem", "SyncState", "SyncLog"];
+      const E = {
+        bPages: [[330, 250], [420, 250]],
+        bRoutes: [[330, 318], [900, 318], [900, 255], [930, 255]],
+        schedRoutes: [[330, 685], [362, 685], [362, 345], [914, 345], [914, 280], [930, 280]],
+        pagesServices: [[655, 300], [655, 380]],
+        routesServices: [[1165, 300], [1165, 380]],
+        servicesSync: [[530, 480], [530, 530]],
+        servicesMetrics: [[1037, 480], [1037, 530]],
+        syncTransform: [[640, 590], [673, 590]],
+        syncClient: [[530, 650], [530, 678], [1290, 678], [1290, 650]],
+        clientShopify: [[1400, 590], [1455, 590], [1455, 255], [1490, 255]],
+        syncDb: [[600, 650], [600, 700], [1490, 700]],
+        metricsDb: [[1100, 650], [1100, 700], [1490, 700]],
+        servicesDb: [[1400, 430], [1474, 430], [1474, 525], [1490, 525]],
+      };
+      const EDGE_COLOR = {
+        bPages: C.client, bRoutes: C.client, schedRoutes: C.infra, pagesServices: C.edge, routesServices: C.edge,
+        servicesSync: C.services, servicesMetrics: C.services, syncTransform: C.domain, syncClient: C.domain,
+        clientShopify: C.external, syncDb: C.data, metricsDb: C.data, servicesDb: C.data,
+      };
+
+      /**
+       * Draws the architecture. state(id) → {o, hl} for boxes; estate(id) → {draw, o, hl} for edges;
+       * tstate(name) → highlight for DB tables.
+       */
+      function architecture(state, estate, tstate, frameO = 1, extras = {}) {
+        let s = "";
+        // App frame
+        const f = { x: 380, y: 120, w: 1060, h: 710 };
+        if (frameO > 0.001) {
+          s += `<g opacity="${frameO.toFixed(3)}"><rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="20" fill="#0d1428" fill-opacity="0.65" stroke="#3a4766" stroke-width="1.5" stroke-dasharray="6 6"/>`;
+          s += `<text x="${f.x + 22}" y="${f.y + 38}" font-size="19" font-weight="600" fill="#c9d3e6">One Next.js 16 app</text>`;
+          s += `<text x="${f.x + 210}" y="${f.y + 38}" font-size="16" fill="#8b97ad">modular monolith · deployed as Vercel functions</text>`;
+          s += "</g>";
+        }
+        for (const [id, pts] of Object.entries(E)) {
+          const st = estate(id);
+          if (!st) continue;
+          const width = 2.2 + 1.6 * (st.hl || 0);
+          s += edge(pts, EDGE_COLOR[id], st.draw ?? 1, st.o ?? 1, { width, label: st.label, labelAt: st.labelAt ?? 0.5, labelDy: st.labelDy ?? -14 });
+        }
+        for (const [id, b] of Object.entries(A)) {
+          const st = state(id);
+          if (!st || st.o <= 0) continue;
+          const extra = id === "cross" ? { line3: "CSP nonce · signed sessions · Zod · AES-256-GCM tokens · pino" } : {};
+          s += box({ ...b, ...extra, ...(extras[id] || {}), o: st.o, hl: st.hl || 0 });
+          if (id === "db") s += dbTables(b, st.o, tstate);
+        }
+        return s;
+      }
+
+      function dbTables(b, o, tstate) {
+        let s = `<g opacity="${o.toFixed(3)}">`;
+        TABLES.forEach((name, i) => {
+          const col = i % 2, row = Math.floor(i / 2);
+          const x = b.x + 20 + col * 170, y = b.y + 110 + row * 58, w = 160, h = 44;
+          const hl = tstate ? tstate(name) : 0;
+          if (hl > 0.01) s += `<rect x="${x - 3}" y="${y - 3}" width="${w + 6}" height="${h + 6}" rx="10" fill="none" stroke="${C.data}" stroke-width="5" opacity="${(0.5 * hl).toFixed(3)}" filter="url(#glow)"/>`;
+          s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${C.data}" fill-opacity="${(0.08 + 0.3 * hl).toFixed(3)}" stroke="${C.data}" stroke-opacity="${(0.4 + 0.6 * hl).toFixed(3)}"/>`;
+          s += `<text x="${x + w / 2}" y="${y + 28}" text-anchor="middle" font-size="16" font-family='${MONO}' fill="${hl > 0.3 ? "#ffffff" : "#c5f3df"}">${name}</text>`;
+        });
+        return s + "</g>";
+      }
+
+      // ---------- scene opacity ----------
+      function sceneO(t, id) {
+        const sc = S[id];
+        const last = sc.index === T.scenes.length;
+        const fadeIn = sc.index === 1 ? 1 : prog(t, sc.start, 0.8);
+        const fadeOut = last ? 1 : 1 - prog(t, sc.end - 0.4, 0.8);
+        return Math.min(fadeIn, fadeOut);
+      }
+
+      // ---------- Scene 1: introduction ----------
+      function sceneIntro(t) {
+        let s = "";
+        const lift = prog(t, at("b01", -0.4), 1.2);
+        const ty = 470 - 260 * lift;
+        s += `<text x="960" y="${ty}" text-anchor="middle" font-size="${76 - 18 * lift}" font-weight="700" fill="#f5f7fc" letter-spacing="0.5">Commerce Intelligence</text>`;
+        s += `<text x="960" y="${ty + 62 - 14 * lift}" text-anchor="middle" font-size="${36 - 8 * lift}" font-weight="500" fill="${C.edge}">for Shopify</text>`;
+        s += `<text x="960" y="${ty + 116 - 30 * lift}" text-anchor="middle" font-size="22" fill="#8b97ad" opacity="${(1 - lift * 0.15).toFixed(2)}">Architecture walkthrough · built from the actual codebase</text>`;
+
+        // Shopify store → app → dashboard
+        const a = prog(t, at("b01", 0.6), 0.8);
+        const nodes = [
+          { x: 210, y: 370, w: 380, h: 170, color: C.external, title: "Shopify store", sub: "products · orders · refunds", icon: icons.bag },
+          { x: 770, y: 370, w: 380, h: 170, color: C.edge, title: "Commerce Intelligence", sub: "sync · model · metrics", icon: icons.code },
+          { x: 1330, y: 370, w: 380, h: 170, color: C.client, title: "Merchant dashboard", sub: "numbers you can trust", icon: icons.browser },
+        ];
+        nodes.forEach((n, i) => (s += box({ ...n, align: "center", titleSize: 26, o: prog(t, at("b01", 0.6 + i * 0.5), 0.7), hl: pulse(t, at("b01", 0.6 + i * 0.5), end("b01")) * 0.6 })));
+        const p1 = [[590, 455], [770, 455]], p2 = [[1150, 455], [1330, 455]];
+        s += edge(p1, C.external, prog(t, at("b01", 1.4), 0.6), a);
+        s += edge(p2, C.client, prog(t, at("b01", 2.4), 0.6), a);
+        const loopStart = at("b01", 2.6);
+        if (t > loopStart) {
+          ["orders", "refunds", "products"].forEach((lbl, i) => {
+            const k = Math.floor((t - loopStart) / 2.4);
+            for (let j = Math.max(0, k - 1); j <= k; j++) s += packet(t, p1, loopStart + j * 2.4 + i * 0.8, 1.2, C.external, j % 3 === i ? lbl : null);
+          });
+          for (let j = Math.max(0, Math.floor((t - loopStart - 0.6) / 1.6) - 1); j <= Math.floor((t - loopStart - 0.6) / 1.6); j++) s += packet(t, p2, loopStart + 0.6 + j * 1.6, 1.0, C.client);
+        }
+        // Capabilities
+        const caps = [
+          { title: "Sync", text: "products, orders, refunds → PostgreSQL", color: C.domain },
+          { title: "Analyze", text: "gross & net sales by product, SKU, category", color: C.services },
+          { title: "Reconcile", text: "recomputed and checked against Shopify", color: C.data },
+        ];
+        caps.forEach((c, i) => {
+          const o = prog(t, at("b02", 0.3 + i * 2.3), 0.7);
+          const x = 210 + i * 560, y = 640;
+          if (o <= 0) return;
+          s += `<g opacity="${o.toFixed(3)}" transform="translate(0 ${(1 - o) * 20})"><rect x="${x}" y="${y}" width="500" height="120" rx="14" fill="${c.color}" fill-opacity="0.09" stroke="${c.color}" stroke-opacity="0.7"/>${icons.check(x + 26, y + 34, c.color)}<text x="${x + 62}" y="${y + 50}" font-size="27" font-weight="650" fill="#f3f6fb">${c.title}</text><text x="${x + 26}" y="${y + 90}" font-size="19" fill="#aab5c9">${esc(c.text)}</text></g>`;
+        });
+        return s;
+      }
+
+      // ---------- Scene 2: high-level architecture ----------
+      function sceneArch(t) {
+        const appear = { pages: "b04", routes: "b04", browser: "b04", services: "b04", sync: "b05", transform: "b05", metrics: "b05", client: "b05", shopify: "b05", cross: "b06", scheduler: "b06", db: "b03" };
+        const offs = { browser: 0.2, pages: 1.4, routes: 2.4, services: 4.2, sync: 0.4, client: 2.4, shopify: 2.8, transform: 4.4, metrics: 6.6, db: 4.0, cross: 0.3, scheduler: 4.2 };
+        const state = (id) => {
+          const bid = appear[id], start = at(bid, offs[id] || 0);
+          const o = prog(t, start, 0.7);
+          const hl = pulse(t, start, Math.min(end(bid), start + 4.5));
+          return { o, hl };
+        };
+        const eAppear = {
+          bPages: ["b04", 1.6], bRoutes: ["b04", 2.6], pagesServices: ["b04", 4.6], routesServices: ["b04", 4.8],
+          servicesSync: ["b05", 0.6], clientShopify: ["b05", 3.0], syncClient: ["b05", 2.0], syncTransform: ["b05", 4.6],
+          servicesMetrics: ["b05", 6.6], metricsDb: ["b05", 7.4], syncDb: ["b05", 7.6], servicesDb: ["b05", 7.8],
+          schedRoutes: ["b06", 4.6],
+        };
+        const labels = { clientShopify: "GraphQL", syncDb: "SQL" };
+        const estate = (id) => {
+          const [bid, off] = eAppear[id];
+          const st = at(bid, off);
+          return { draw: prog(t, st, 0.9), hl: pulse(t, st, st + 2.5), label: labels[id], labelAt: id === "schedRoutes" ? 0.6 : id === "clientShopify" ? 0.62 : 0.95, labelDy: id === "schedRoutes" ? 17 : -14 };
+        };
+        let s = architecture(state, estate, null, prog(t, at("b03", 0.2), 0.8));
+        s += pill(195, 580, "POST /api/cron/sync", C.infra, 14, prog(t, at("b06", 5.2), 0.6));
+        // "No queues, no workers" badge
+        const nq = pulse(t, at("b03", 4.2), S.architecture.end - 0.6, 0.6);
+        s += pill(1665, 395, "no queues · no workers", C.cross, 15, nq);
+        return s;
+      }
+
+      // ---------- Scene 3: technology stack ----------
+      const STACK = [
+        { beat: "b07", layer: "Platform", role: "runtime", color: C.edge, items: [
+          ["Next.js 16", "src/app · src/proxy.ts", "Pages + API in one deployable; after() keeps sync running"],
+          ["React 19", "src/components", "Server components read data; client ones handle clicks"],
+          ["TypeScript strict", "whole codebase", "Type errors fail the build; DTOs ≠ domain types"],
+        ] },
+        { beat: "b08", layer: "Data", role: "storage", color: C.data, items: [
+          ["PostgreSQL 16", "Docker local · Neon prod", "Canonical tables; unique keys stop duplicates"],
+          ["Prisma 7", "prisma/schema.prisma", "Schema, migrations, typed client (pg adapter)"],
+          ["Parameterized SQL", "lib/metrics · lib/sync/persist", "Time-zone aggregation; ON CONFLICT upserts"],
+        ] },
+        { beat: "b09", layer: "Correctness", role: "exactness", color: C.domain, items: [
+          ["Zod 4", "lib/api/schemas · lib/shopify/queries", "Validates requests, env and Shopify responses"],
+          ["decimal.js", "lib/metrics/calculations.ts", "Exact money: AOV, refund rate, % change"],
+          ["date-fns + tz", "lib/metrics/range.ts", "Store-local days, DST-correct ranges"],
+        ] },
+        { beat: "b10", layer: "Interface", role: "what users see", color: C.client, items: [
+          ["Tailwind 4 + shadcn/ui", "src/components/ui", "Consistent, accessible components (Base UI)"],
+          ["Recharts 3", "dashboard/trend-charts.tsx", "Sales and orders charts with a table view"],
+          ["TanStack Table 9", "catalog/catalog-table.tsx", "Server-side sorting of products, SKUs, categories"],
+        ] },
+        { beat: "b10", layer: "Security & ops", role: "trust", color: C.cross, off: 4.5, items: [
+          ["jose", "lib/security/session.ts", "HS256-signed session and OAuth-state cookies"],
+          ["pino", "src/lib/logger.ts", "Structured JSON logs, tokens redacted"],
+          ["Node crypto", "lib/security/encryption.ts", "AES-256-GCM encryption of Shopify tokens"],
+        ] },
+      ];
+      function sceneStack(t) {
+        let s = "";
+        STACK.forEach((row, r) => {
+          const start = at(row.beat, row.off || 0);
+          const o = prog(t, start, 0.7);
+          if (o <= 0) return;
+          const active = row.beat === "b10" ? pulse(t, start, S.stack.end) : pulse(t, start, end(row.beat) + 0.2);
+          const dim = 0.5 + 0.5 * active;
+          const y = 120 + r * 146;
+          s += `<g opacity="${(o * dim).toFixed(3)}">`;
+          s += `<rect x="60" y="${y}" width="6" height="124" rx="3" fill="${row.color}"/>`;
+          s += `<text x="86" y="${y + 52}" font-size="25" font-weight="650" fill="#f1f4fa">${row.layer}</text>`;
+          s += `<text x="86" y="${y + 82}" font-size="15" fill="${row.color}" font-family='${MONO}'>${row.role}</text>`;
+          row.items.forEach(([name, where, why], i) => {
+            const io = prog(t, start + 0.35 + i * 0.45, 0.6);
+            const x = 330 + i * 520, w = 500, h = 124;
+            const hl = active;
+            s += `<g opacity="${io.toFixed(3)}" transform="translate(${(1 - io) * 24} 0)">`;
+            s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${row.color}" fill-opacity="${(0.06 + 0.07 * hl).toFixed(3)}" stroke="${row.color}" stroke-opacity="${(0.35 + 0.5 * hl).toFixed(3)}" stroke-width="1.5"/>`;
+            s += `<text x="${x + 22}" y="${y + 40}" font-size="24" font-weight="650" fill="#f6f8fc">${esc(name)}</text>`;
+            s += `<text x="${x + 22}" y="${y + 68}" font-size="15" font-family='${MONO}' fill="${row.color}">${esc(where)}</text>`;
+            s += `<text x="${x + 22}" y="${y + 100}" font-size="17" fill="#b5bfd2">${esc(why)}</text>`;
+            s += "</g>";
+          });
+          s += "</g>";
+        });
+        return s;
+      }
+
+      // ---------- Scene 4: request lifecycle ("Sync now") ----------
+      const STEPS = [
+        { beat: "b11", title: "Merchant clicks “Sync now”", chips: ["POST /api/sync", "components/app/sync-indicator.tsx"], boxes: ["browser", "routes"], edges: ["bRoutes"] },
+        { beat: "b12", title: "Route handler guards the request", chips: ["assertSameOrigin()", "requireSession() → storeId", "Zod .strict() body"], boxes: ["routes", "cross"], edges: [] },
+        { beat: "b13", title: "Answer fast, keep working", chips: ["409 if a sync is running", "202 Accepted", "after(() => runSyncForStore())"], boxes: ["routes", "browser", "services"], edges: ["bRoutes", "routesServices"] },
+        { beat: "b14", title: "Take the lease lock", chips: ["SyncState.lockOwner / lockUntil", "one run per store + entity"], boxes: ["services", "sync", "db"], edges: ["servicesSync", "syncDb"], tables: ["SyncState"] },
+        { beat: "b15", title: "Fetch a page from Shopify", chips: ["decrypt token (AES-256-GCM)", "refresh if expired", "wait for cost budget"], boxes: ["sync", "client", "shopify"], edges: ["syncClient", "clientShopify"], tables: ["Store"] },
+        { beat: "b16", title: "Validate, map, persist", chips: ["Zod DTO check", "transform → domain rows", "1 page = 1 transaction + checkpoint", "ON CONFLICT upsert"], boxes: ["sync", "transform", "db"], edges: ["syncTransform", "syncDb"], tables: ["Order", "OrderItem", "Refund", "RefundItem"] },
+        { beat: "b17", title: "Commit the window", chips: ["cursor moves only on success", "SyncLog: exact counts", "failure → resume from checkpoint"], boxes: ["sync", "db"], edges: ["syncDb"], tables: ["SyncState", "SyncLog"] },
+        { beat: "b18", title: "Merchant sees new numbers", chips: ["GET /api/sync/status (poll)", "router.refresh()", "analytics.service → SQL in store time zone"], boxes: ["browser", "routes", "pages", "services", "metrics", "db"], edges: ["bRoutes", "bPages", "pagesServices", "servicesMetrics", "metricsDb"], tables: ["Order", "OrderItem", "RefundItem"] },
+      ];
+      function activeStep(t) {
+        let cur = null;
+        STEPS.forEach((st, i) => { if (t >= at(st.beat, -0.25)) cur = i; });
+        return cur;
+      }
+      function sceneFlow(t) {
+        const idx = activeStep(t);
+        const step = idx === null ? null : STEPS[idx];
+        const hlOf = (list, id) => {
+          if (!step || !list.includes(id)) return 0;
+          return pulse(t, at(step.beat, -0.25), end(step.beat) + 0.3, 0.4);
+        };
+        const state = (id) => ({ o: step && step.boxes.includes(id) ? 1 : 0.38, hl: step ? hlOf(step.boxes, id) : 0 });
+        const estate = (id) => ({ draw: 1, o: step && step.edges.includes(id) ? 1 : 0.25, hl: step ? hlOf(step.edges, id) : 0 });
+        const tstate = (name) => (step && step.tables ? hlOf(step.tables, name) : 0);
+        let s = architecture(state, estate, tstate, 0.75);
+
+        // Packets per step
+        const b = (id, off) => at(id, off);
+        s += packet(t, E.bRoutes, b("b11", 2.2), 1.8, C.client, "POST /api/sync");
+        // b12: three checks appear on the route box
+        ["origin ✓", "session ✓", "zod ✓"].forEach((lbl, i) => {
+          const o = pulse(t, b("b12", 0.8 + i * 2.2), end("b12") + 0.2, 0.4);
+          s += pill(1010 + i * 135, 170, lbl, C.edge, 15, o, true);
+        });
+        s += packet(t, rev(E.bRoutes), b("b13", 3.4), 1.8, C.client, "202 Accepted");
+        s += pill(1165, 345, "after() → background", C.services, 14, pulse(t, b("b13", 5.0), end("b13") + 0.3));
+        s += packet(t, E.routesServices, b("b13", 5.4), 1.2, C.services);
+        s += packet(t, E.servicesSync, b("b14", 0.6), 1.0, C.services);
+        s += packet(t, E.syncDb, b("b14", 1.8), 1.8, C.data, "acquire lock");
+        s += packet(t, chain(E.syncClient, E.clientShopify), b("b15", 3.6), 2.6, C.external, "orders(first:, after:)");
+        s += packet(t, rev(chain(E.syncClient, E.clientShopify)), b("b15", 6.6), 2.4, C.external, "page of orders");
+        s += packet(t, E.syncTransform, b("b16", 1.2), 0.9, C.domain, "DTO");
+        s += packet(t, rev(E.syncTransform), b("b16", 2.6), 0.9, C.domain, "rows");
+        s += packet(t, E.syncDb, b("b16", 4.6), 1.8, C.data, "BEGIN … upsert … COMMIT");
+        s += packet(t, E.syncDb, b("b17", 0.8), 1.8, C.data, "advance cursor");
+        s += packet(t, E.syncDb, b("b17", 3.6), 1.8, C.data, "SyncLog SUCCESS");
+        s += packet(t, E.bRoutes, b("b18", 0.6), 1.4, C.client, "GET /api/sync/status");
+        s += packet(t, E.bRoutes, b("b18", 2.4), 1.4, C.client);
+        s += packet(t, chain(E.bPages), b("b18", 4.4), 0.8, C.client, "refresh");
+        s += packet(t, chain(E.pagesServices), b("b18", 5.2), 0.7, C.edge);
+        s += packet(t, chain(E.servicesMetrics, E.metricsDb), b("b18", 5.9), 1.6, C.data, "SQL");
+        s += packet(t, rev(chain(E.bPages, [[420, 250], [655, 250], [655, 380], [1037, 380], [1037, 650], [1100, 650], [1100, 700], [1490, 700]])), b("b18", 8.2), 2.8, C.client, "new numbers");
+
+        // Step banner
+        if (step) {
+          const o = prog(t, at(step.beat, -0.25), 0.4);
+          s += `<g opacity="${o.toFixed(3)}">`;
+          s += `<rect x="560" y="22" width="1300" height="84" rx="14" fill="#0b1222" stroke="#2c3956"/>`;
+          s += `<text x="588" y="56" font-size="15" font-family='${MONO}' fill="#8b97ad">STEP ${idx + 1} / ${STEPS.length}</text>`;
+          s += `<text x="588" y="88" font-size="26" font-weight="650" fill="#f4f6fb">${esc(step.title)}</text>`;
+          let cx = 1060, cy = 32;
+          step.chips.forEach((c, i) => {
+            const co = prog(t, at(step.beat, 0.3 + i * 1.6), 0.5);
+            const w = c.length * 8.9 + 46;
+            if (cx + w > 1846) { cx = 1060; cy += 36; }
+            s += `<g opacity="${co.toFixed(3)}"><rect x="${cx}" y="${cy}" width="${w}" height="30" rx="15" fill="#121b31" stroke="#3b4a6b"/>${icons.check(cx + 10, cy + 9, C.data).replace('stroke-width="3"', 'stroke-width="2.2" transform="translate(${cx + 10} ${cy + 9}) scale(0.62) translate(${-(cx + 10)} ${-(cy + 9)})"')}<text x="${cx + 32}" y="${cy + 20}" text-anchor="start" font-size="14.5" font-family='${MONO}' fill="#d7def0">${esc(c)}</text></g>`;
+            cx += w + 20;
+          });
+          s += "</g>";
+        }
+        return s;
+      }
+
+      // ---------- Scene 5: infrastructure & deployment ----------
+      function sceneDeploy(t) {
+        let s = "";
+        const o19 = prog(t, at("b19", 0.1), 0.7), o20 = prog(t, at("b20", 0.2), 0.7), o21 = prog(t, at("b21", 0.1), 0.7), o22 = prog(t, at("b22", 0.1), 0.7);
+        const h19 = pulse(t, at("b19", 0), end("b19")), h20 = pulse(t, at("b20", 0), end("b20")), h21 = pulse(t, at("b21", 0), end("b21")), h22 = pulse(t, at("b22", 0), end("b22"));
+
+        // Developer laptop group
+        if (o19 > 0) {
+          s += `<g opacity="${o19.toFixed(3)}"><rect x="60" y="130" width="560" height="400" rx="18" fill="#0d1428" stroke="${C.infra}" stroke-opacity="${(0.4 + 0.5 * h19).toFixed(2)}" stroke-dasharray="6 6"/>`;
+          s += `<text x="84" y="170" font-size="20" font-weight="650" fill="#f1f4fa">Developer laptop</text><text x="270" y="170" font-size="15" fill="#8b97ad">local</text></g>`;
+          const local = [
+            { title: "next dev", sub: "npm run dev · :3000", color: C.edge, d: 0.4 },
+            { title: "Docker Compose", sub: "postgres:16-alpine · :5433", line3: "sci_dev + sci_test databases", color: C.data, d: 1.6 },
+            { title: "Vitest", sub: "npm run test:all", line3: "unit + integration on real Postgres", color: C.domain, d: 5.0 },
+          ];
+          local.forEach((b, i) => (s += box({ x: 84, y: 194 + i * 108, w: 512, h: 96, ...b, o: prog(t, at("b19", b.d), 0.6), hl: pulse(t, at("b19", b.d), end("b19")) * 0.7 })));
+        }
+        // GitHub → Vercel build → Vercel functions
+        const gh = { x: 700, y: 250, w: 290, h: 150, color: C.cross, title: "GitHub", sub: "private repository", line3: ".github/workflows", icon: icons.git };
+        s += box({ ...gh, o: o20, hl: h20 * 0.6 });
+        s += edge([[620, 325], [700, 325]], C.infra, prog(t, at("b20", 0.6), 0.6), o20, { label: "git push", labelDy: -16 });
+        // build box with steps
+        const bo = prog(t, at("b20", 1.6), 0.7);
+        if (bo > 0) {
+          s += `<g opacity="${bo.toFixed(3)}"><rect x="1070" y="170" width="390" height="310" rx="16" fill="${C.infra}" fill-opacity="${(0.06 + 0.08 * h20).toFixed(3)}" stroke="${C.infra}" stroke-opacity="${(0.45 + 0.5 * h20).toFixed(2)}" stroke-width="1.6"/>`;
+          s += `<text x="1094" y="210" font-size="22" font-weight="650" fill="#f1f4fa">Vercel build</text><text x="1094" y="236" font-size="15" font-family='${MONO}' fill="${C.infra}">npm run vercel-build</text></g>`;
+          ["prisma generate", "prisma migrate deploy", "next build"].forEach((stp, i) => {
+            const so = prog(t, at("b20", 3.0 + i * 1.3), 0.5);
+            const y = 258 + i * 70;
+            const active = pulse(t, at("b20", 3.0 + i * 1.3), at("b20", 4.3 + i * 1.3), 0.3);
+            s += `<g opacity="${(bo * so).toFixed(3)}"><rect x="1094" y="${y}" width="342" height="52" rx="10" fill="#0b1222" stroke="${active > 0.2 ? C.infra : "#3b4a6b"}" stroke-width="${1.4 + active}"/>${icons.check(1112, y + 18, so > 0.9 && t > at("b20", 4.0 + i * 1.3) ? C.data : "#3b4a6b")}<text x="1146" y="${y + 33}" font-size="18" font-family='${MONO}' fill="#e5eaf4">${stp}</text></g>`;
+          });
+        }
+        s += edge([[990, 325], [1070, 325]], C.infra, prog(t, at("b20", 1.4), 0.6), o20);
+        const fn = { x: 1540, y: 170, w: 320, h: 200, color: C.edge, title: "Vercel functions", sub: "production", line3: "Next.js app · maxDuration 300 s", icon: icons.cloud };
+        s += box({ ...fn, o: prog(t, at("b20", 7.0), 0.6), hl: pulse(t, at("b20", 7.0), end("b20")) * 0.8 });
+        s += edge([[1460, 270], [1540, 270]], C.infra, prog(t, at("b20", 6.6), 0.6), o20, { label: "deploy", labelDy: -16 });
+        s += pill(1700, 132, "configured · not deployed yet", C.domain, 15, prog(t, at("b20", 8.0), 0.6));
+
+        // Neon + env vars
+        const neon = { x: 1540, y: 560, w: 320, h: 210, color: C.data, title: "Neon PostgreSQL", sub: "managed, serverless", line3: "", icon: icons.db };
+        s += box({ ...neon, o: o21, hl: h21 * 0.7 });
+        if (o21 > 0) {
+          s += pill(1700, 690, "DATABASE_URL · pooled", C.data, 14, prog(t, at("b21", 1.4), 0.5));
+          s += pill(1700, 735, "DIRECT_URL · migrations", C.data, 14, prog(t, at("b21", 2.6), 0.5));
+        }
+        s += edge([[1700, 370], [1700, 560]], C.data, prog(t, at("b21", 1.2), 0.7), o21, { label: "app queries", labelAt: 0.5, labelDy: 0 });
+        s += edge([[1265, 480], [1265, 520], [1600, 520], [1600, 560]], C.data, prog(t, at("b21", 2.4), 0.7), o21, { dashed: true, label: "migrations", labelAt: 0.5, labelDy: 18 });
+        const envO = prog(t, at("b21", 4.6), 0.7);
+        if (envO > 0) {
+          s += `<g opacity="${envO.toFixed(3)}"><rect x="700" y="560" width="760" height="210" rx="16" fill="#0d1428" stroke="${C.cross}" stroke-opacity="${(0.4 + 0.5 * h21).toFixed(2)}"/>`;
+          s += `<text x="724" y="598" font-size="21" font-weight="650" fill="#f1f4fa">Environment variables</text><text x="964" y="598" font-size="15" font-family='${MONO}' fill="${C.cross}">validated by Zod at startup · src/lib/env.ts</text></g>`;
+          const vars = ["APP_URL", "DATABASE_URL", "DIRECT_URL", "SHOPIFY_API_KEY", "SHOPIFY_API_SECRET", "SHOPIFY_SCOPES", "TOKEN_ENCRYPTION_KEY", "SESSION_SECRET", "CRON_SECRET", "LOG_LEVEL"];
+          let x = 724, y = 640;
+          vars.forEach((v, i) => {
+            const w = v.length * 8.4 + 24;
+            if (x + w > 1440) { x = 724; y += 42; }
+            const vo = prog(t, at("b21", 4.9 + i * 0.12), 0.4);
+            s += `<g opacity="${(envO * vo).toFixed(3)}"><rect x="${x}" y="${y}" width="${w}" height="32" rx="8" fill="#121b31" stroke="#3b4a6b"/><text x="${x + w / 2}" y="${y + 21}" text-anchor="middle" font-size="14.5" font-family='${MONO}' fill="#d7def0">${v}</text></g>`;
+            x += w + 10;
+          });
+        }
+
+        // Schedulers + observability
+        const sch = { x: 60, y: 600, w: 560, h: 170, color: C.infra, title: "Scheduled sync", sub: "GitHub Actions · every 15 min", line3: "Vercel Cron · daily 04:00 UTC backstop", icon: icons.clock };
+        s += box({ ...sch, o: o22, hl: h22 * 0.7 });
+        const cronPath = [[620, 650], [655, 650], [655, 500], [1500, 500], [1500, 330], [1540, 330]];
+        s += edge(cronPath, C.infra, prog(t, at("b22", 1.0), 1.0), o22, { label: "POST /api/cron/sync · Bearer CRON_SECRET", labelAt: 0.27, labelDy: -16 });
+        for (let k = 0; k < 4; k++) s += packet(t, cronPath, at("b22", 2.0 + k * 2.2), 1.8, C.infra);
+        s += pill(1700, 300, "CSP nonce · HSTS", C.edge, 14, prog(t, at("b22", 5.6), 0.5));
+        s += pill(1700, 338, "pino JSON → Vercel logs", C.cross, 14, prog(t, at("b22", 7.6), 0.5));
+
+        // b20 packets along the pipeline
+        s += packet(t, [[620, 325], [700, 325], [990, 325], [1070, 325]], at("b20", 0.8), 1.8, C.infra, "commit");
+        s += packet(t, [[1460, 270], [1540, 270]], at("b20", 7.0), 0.8, C.infra);
+        return s;
+      }
+
+      // ---------- Scene 6: recap ----------
+      function sceneRecap(t) {
+        const all = (id) => ({ o: 1, hl: 0.25 + 0.25 * Math.sin((t - S.recap.start) * 1.6 + id.length) * 0.5 });
+        const estate = () => ({ draw: 1, o: 0.9, hl: 0.2 });
+        const tstate = (name) => 0.25 + 0.25 * Math.max(0, Math.sin((t - S.recap.start) * 1.3 + TABLES.indexOf(name)));
+        const finalO = prog(t, T.total - 2.6, 1.0);
+        let s = `<g opacity="${(1 - 0.88 * finalO).toFixed(3)}">` + architecture(all, estate, tstate, 1);
+        // Lifecycle loop: browser → API → services → sync → Shopify → back → DB → metrics → page → browser
+        const loop = [
+          [E.bRoutes, C.client], [E.routesServices, C.edge], [E.servicesSync, C.services], [chain(E.syncClient, E.clientShopify), C.external],
+          [rev(chain(E.syncClient, E.clientShopify)), C.external], [E.syncDb, C.data], [rev(E.metricsDb), C.data], [rev(E.servicesMetrics), C.services],
+          [rev(E.pagesServices), C.edge], [rev(E.bPages), C.client],
+        ];
+        const t0 = S.recap.start + 0.8;
+        let cursor = t0;
+        for (let lap = 0; lap < 3; lap++) {
+          for (const [pts, col] of loop) {
+            const d = Math.max(0.6, polyLen(pts) / 700);
+            s += packet(t, pts, cursor, d, col);
+            cursor += d * 0.9;
+          }
+        }
+        s += pill(1080, 860, "built & tested: 129 unit + integration tests", C.data, 16, prog(t, at("b24", 3.6), 0.6));
+        s += pill(1640, 860, "planned: rate limiting · webhooks", C.domain, 16, prog(t, at("b24", 0.2), 0.6));
+        s += "</g>";
+        if (finalO > 0) {
+          s += `<g opacity="${finalO.toFixed(3)}"><rect x="460" y="360" width="1000" height="290" rx="28" fill="#070b16" fill-opacity="0.9" stroke="#26314d"/><text x="960" y="470" text-anchor="middle" font-size="64" font-weight="700" fill="#f5f7fc">Commerce Intelligence</text>`;
+          s += `<text x="960" y="530" text-anchor="middle" font-size="30" fill="${C.edge}">for Shopify</text>`;
+          s += `<text x="960" y="590" text-anchor="middle" font-size="22" fill="#9aa6bd">One app · one database · reconciled metrics</text></g>`;
+        }
+        return s;
+      }
+
+      // ---------- frame ----------
+      const DEFS = `<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+        <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#1a2442"/></pattern></defs>
+        <rect width="1920" height="1080" fill="url(#dots)" opacity="0.8"/>`;
+      const SCENES = { intro: sceneIntro, architecture: sceneArch, stack: sceneStack, flow: sceneFlow, deploy: sceneDeploy, recap: sceneRecap };
+      const svg = document.getElementById("svg");
+      const headerNum = document.querySelector("#header .num");
+      const headerTitle = document.querySelector("#header .title");
+      const header = document.getElementById("header");
+      const subs = document.getElementById("subs");
+
+      function renderAt(t) {
+        let s = DEFS;
+        for (const sc of T.scenes) {
+          if (t < sc.start - 0.01 || t > sc.end + 0.5) continue;
+          const o = sceneO(t, sc.id);
+          if (o <= 0.001) continue;
+          s += `<g opacity="${o.toFixed(3)}">${SCENES[sc.id](t)}</g>`;
+        }
+        svg.innerHTML = s;
+        const sc = T.scenes.find((x) => t >= x.start && t < x.end) || T.scenes[T.scenes.length - 1];
+        const showHeader = sc.id !== "intro" && t < T.total - 2.6;
+        header.style.opacity = showHeader ? String(sceneO(t, sc.id)) : "0";
+        headerNum.textContent = `${String(sc.index).padStart(2, "0")} / ${String(T.scenes.length).padStart(2, "0")}`;
+        headerTitle.textContent = sc.title;
+        let line = "";
+        for (const b of T.beats) for (const c of b.subtitles) if (t >= c.start - 0.05 && t < c.end + 0.15) line = c.text;
+        if (subs.textContent !== line) subs.textContent = line;
+      }
+      window.renderAt = renderAt;
+      window.TOTAL = T.total;
+
+      // ---------- live playback ----------
+      const params = new URLSearchParams(location.search);
+      function fit() {
+        const k = Math.min(innerWidth / 1920, innerHeight / 1080);
+        const st = document.getElementById("stage");
+        st.style.transform = `scale(${k})`;
+        st.style.left = `${(innerWidth - 1920 * k) / 2}px`;
+        st.style.top = `${(innerHeight - 1080 * k) / 2}px`;
+      }
+      if (params.has("capture")) {
+        renderAt(Number(params.get("t") || 0));
+      } else {
+        fit();
+        addEventListener("resize", fit);
+        document.body.classList.add("interactive");
+        const audio = document.getElementById("audio");
+        const start = Number(params.get("t") || 0);
+        renderAt(start);
+        let t0 = null;
+        document.getElementById("play").addEventListener("click", () => {
+          document.body.classList.add("playing");
+          audio.currentTime = start;
+          audio.play().catch(() => {});
+          t0 = performance.now() - start * 1000;
+          const tick = () => {
+            const t = audio.paused || audio.ended ? (performance.now() - t0) / 1000 : audio.currentTime;
+            renderAt(Math.min(t, T.total));
+            if (t < T.total) requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        });
+      }
+    </script>
+  </body>
+</html>

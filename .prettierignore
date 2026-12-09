@@ -3,3 +3,7 @@ node_modules
 src/generated
 prisma/migrations
 package-lock.json
+explainer/node_modules
+explainer/out
+explainer/timeline.js
+explainer/index.html

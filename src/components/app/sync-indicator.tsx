@@ -21,12 +21,19 @@ const POLL_IDLE_MS = 60_000;
  * Header sync widget: shows freshness, polls GET /api/sync/status (fast while a run is active),
  * starts a run with POST /api/sync, and refreshes the server-rendered page when a run finishes.
  */
-export function SyncIndicator({ timezone }: { timezone: string }) {
+export function SyncIndicator({ timezone, renderedSyncedAt }: { timezone: string; renderedSyncedAt: string | null }) {
   const router = useRouter();
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wasRunning = useRef(false);
+  // The freshness the server-rendered page was built with. A run can start and finish between
+  // two polls (or before the first one, right after connecting), so "running → idle" alone
+  // would miss it; a newer sync time than the page's means the page is stale.
+  const pageSyncedAt = useRef(renderedSyncedAt);
+  useEffect(() => {
+    pageSyncedAt.current = renderedSyncedAt;
+  }, [renderedSyncedAt]);
 
   const load = useCallback(async () => {
     try {
@@ -34,7 +41,13 @@ export function SyncIndicator({ timezone }: { timezone: string }) {
       if (!res.ok) throw new Error(`Status ${res.status}`);
       const { data } = (await res.json()) as { data: SyncStatus };
       setStatus(data);
-      if (wasRunning.current && !data.running) router.refresh(); // new data landed
+      const finishedRun = wasRunning.current && !data.running;
+      const newerData =
+        !data.running && data.lastSuccessfulSyncAt !== null && data.lastSuccessfulSyncAt !== pageSyncedAt.current;
+      if (finishedRun || newerData) {
+        pageSyncedAt.current = data.lastSuccessfulSyncAt;
+        router.refresh(); // new data landed
+      }
       wasRunning.current = data.running;
     } catch {
       setError("Couldn't load sync status.");

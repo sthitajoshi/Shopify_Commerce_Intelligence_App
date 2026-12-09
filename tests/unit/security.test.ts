@@ -23,6 +23,11 @@ describe("content security policy", () => {
     const dev = buildContentSecurityPolicy(nonce, { dev: true, https: false });
     expect(directive(dev, "script-src")).toContain("'unsafe-eval'");
     expect(dev).not.toContain("upgrade-insecure-requests");
+    // Dev tooling styles are allowed in development only; production keeps nonce-only styles.
+    expect(directive(dev, "style-src")).toContain("'unsafe-inline'");
+    const prodStyles = directive(buildContentSecurityPolicy(nonce, { dev: false, https: true }), "style-src");
+    expect(prodStyles).toContain(`'nonce-${nonce}'`);
+    expect(prodStyles).not.toContain("'unsafe-inline'");
     expect(buildContentSecurityPolicy(nonce, { dev: false, https: false })).not.toContain("upgrade-insecure-requests");
   });
 

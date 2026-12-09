@@ -1,4 +1,5 @@
 import "server-only";
+import { SyncEntity } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/db/client";
 import { env } from "@/lib/env";
 import { AppError, ShopifyAuthError } from "@/lib/errors";
@@ -154,10 +155,14 @@ export async function getStoreProfile(storeId: string) {
   });
   if (!store) return null;
   const { syncStates, ...rest } = store;
-  const lastSyncedAt = syncStates
-    .map((s) => s.lastSuccessfulSyncAt)
-    .filter((d): d is Date => d !== null)
-    .sort((a, b) => a.getTime() - b.getTime())[0]; // oldest entity = data freshness guarantee
+  // Same rule as GET /api/sync/status: data is only as fresh as the least recently synced entity,
+  // and there is no freshness at all until every entity has completed a sync.
+  const synced = Object.values(SyncEntity).map(
+    (entity) => syncStates.find((s) => s.entity === entity)?.lastSuccessfulSyncAt ?? null,
+  );
+  const lastSyncedAt = synced.every((d): d is Date => d !== null)
+    ? synced.reduce((a, b) => (a.getTime() <= b.getTime() ? a : b))
+    : null;
   const syncing = syncStates.some((s) => s.lockUntil !== null && s.lockUntil > new Date());
-  return { ...rest, lastSyncedAt: lastSyncedAt ?? null, syncing };
+  return { ...rest, lastSyncedAt, syncing };
 }
