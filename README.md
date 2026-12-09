@@ -21,6 +21,10 @@ exactly**. Full method, row counts and notes: [`docs/RECONCILIATION.md`](docs/RE
 
 40 orders in Shopify → 40 rows in the database (1 test order excluded from the metrics), 8 refunds → 8 refund rows, no duplicates.
 
+![Dashboard: KPI cards and daily sales trend for the dev store sci-demo](docs/screenshots/dashboard-kpis.png)
+
+![Dashboard: sales over time, orders per day, refund breakdown and top products](docs/screenshots/dashboard-charts.png)
+
 ## Documentation
 
 | Doc                                            | Contents                                                             |
